@@ -68,6 +68,14 @@ h1 i{display:inline-grid;place-items:center;width:34px;height:34px;border-radius
 .why b{display:block;font-size:12px;color:var(--acc)}
 .recbox{background:var(--card);border:1px dashed var(--line);border-radius:14px;padding:14px 18px;font-size:15px}
 .recbox p{margin:0 0 8px}
+.fb.yes{background:var(--soft);color:var(--acc);border-color:var(--acc)}
+.fb.no{background:var(--ink);color:var(--bg)}
+.lt{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 18px;display:grid;gap:8px}
+.wl{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.wl span{width:100%;font-size:13px;color:var(--mute);font-weight:500}
+.wl i{font-style:normal;font-size:13px;border-radius:999px;padding:3px 10px;background:var(--soft);color:var(--acc)}
+.wl i.n{background:var(--line);color:var(--ink);cursor:pointer}
+.p.hid{opacity:.85}.p.hid h3{font-size:15px}
 .empty{text-align:center;color:var(--mute);padding:40px 10px}
 </style>
 <div class="wrap"><div class="list" id="list"></div></div>
@@ -128,6 +136,7 @@ h1 i{display:inline-grid;place-items:center;width:34px;height:34px;border-radius
   <h2 id="rTitle" style="font:600 22px/1.4 'Noto Serif JP',serif;margin:6px 0"></h2>
   <div class="meta" id="rMeta"></div>
   <div class="acts" id="rLinks"></div>
+  <div class="acts" id="rFb"></div>
   <div class="grp">アブストラクト（原文）</div>
   <div class="abs" id="rAbs"></div>
   <div class="grp">アプリ内でChatGPTに頼む</div>
@@ -149,7 +158,7 @@ const store={get(k,d){try{const v=localStorage.getItem('pw_'+k);return v==null?d
 let topics=store.get('topics',[
   {id:'t1',name:'LLMエージェント',q:'large language model agents',src:'arxiv'},
   {id:'t2',name:'睡眠と記憶',q:'sleep memory consolidation',src:'openalex'}]);
-let cfg=store.get('cfg',{days:7,per:20,model:'gpt-5-mini',autoSum:false});
+let cfg={days:7,per:20,model:'gpt-5-mini',autoSum:false,th:0.7,aiJudge:false,...store.get('cfg',{})};
 let key=store.get('key','');
 let oaKey=store.get('oaKey','');
 const oa=(path,params)=>`https://api.openalex.org/${path}?${params}${oaKey?`&api_key=${encodeURIComponent(oaKey)}`:''}`;
@@ -213,6 +222,7 @@ async function refresh(){
   setStatus(`${papers.length}件取得・新着${n}件（${new Date().toLocaleString('ja-JP')}）`+(errs.length?`　取得できなかったもの: ${errs.join(' / ')}`:''));
   papers.forEach(p=>seen.add(p.id));store.set('seen',[...seen].slice(-3000));
   render();
+  if(cfg.aiJudge&&key){const msg=$('#status').textContent;await aiFilter();render();setStatus(msg)}
   if(cfg.autoSum&&key)autoSummarize();
 }
 const setStatus=m=>$('#status').textContent=m;
@@ -229,14 +239,95 @@ function card(p,{isNew=false,rec=false}={}){
     <div class="meta">${esc(p.authors.slice(0,4).join(', '))}${p.authors.length>4?' ほか':''}</div>
     ${rec&&p.why?`<p class="why"><b>おすすめの理由</b>${esc(p.why)}</p>`:''}
     <p class="sum${ai?' ai':''}">${esc(ai||firstSentences(p.abs||'（アブストラクトなし）'))}</p>
-    <div class="acts"><button data-open="${esc(p.id)}">読む・解説</button>${p.pdf?`<a href="${esc(p.pdf)}" target="_blank" rel="noopener">PDF</a>`:''}${p.url?`<a href="${esc(p.url)}" target="_blank" rel="noopener">論文ページ</a>`:''}<button data-save="${esc(p.id)}">${saved[p.id]?'保存済み ✓':'保存'}</button>${rec?`<button data-nope="${esc(p.id)}">興味なし</button>`:''}</div>
+    <div class="acts"><button data-open="${esc(p.id)}">読む・解説</button>${p.pdf?`<a href="${esc(p.pdf)}" target="_blank" rel="noopener">PDF</a>`:''}${p.url?`<a href="${esc(p.url)}" target="_blank" rel="noopener">論文ページ</a>`:''}<button data-save="${esc(p.id)}">${saved[p.id]?'保存済み ✓':'保存'}</button>${fbBtns(p)}</div>
   </article>`;
+}
+const fbBtns=p=>{const v=ml[p.topic]?.lab[p.id];return`<button class="fb${v===1?' yes':''}" data-fb="1" data-id="${esc(p.id)}">${v===1?'関連あり ✓':'関連あり'}</button><button class="fb${v===-1?' no':''}" data-fb="-1" data-id="${esc(p.id)}">関係ない</button>`};
+
+/* ---------- 学習（関連性フィルタ） ---------- */
+let ml=store.get('ml',{});
+let aiv=store.get('aiv',{});
+const saveML=()=>store.set('ml',ml);
+const M=t=>ml[t]||(ml[t]={pos:{},neg:{},np:0,nn:0,lab:{},tt:{},ex:[]});
+const STOP=new Set('the and for with from that this are was were have has been into using use used based our their which these those than then also can not but its via between within among such more most other over under only both each new study studies result results paper approach method methods data model models show shows propose proposed however while where when what how may well high low two one three here there they them his her she him who whose all any some many much very about after before during through across against without per significant significantly analysis effect effects present findings suggest provide including include different further'.split(' '));
+function toks(p){
+  const s=new Set();
+  `${p.title} ${p.abs||''}`.toLowerCase().split(/[^a-z0-9぀-ヿ一-鿿-]+/).forEach(w=>{if(w.length>2&&!STOP.has(w)&&!/^[\d-]+$/.test(w))s.add(w)});
+  if(p.venue)s.add('v:'+p.venue.toLowerCase());if(p.field)s.add('f:'+p.field.toLowerCase());
+  return[...s];
+}
+function label(p,v){
+  if(!p)return;const m=M(p.topic);const old=m.lab[p.id];if(old===v)return;
+  const ts=toks(p);
+  if(old){const b=old>0?m.pos:m.neg;ts.forEach(t=>{if(b[t]>1)b[t]--;else delete b[t]});old>0?m.np--:m.nn--;delete m.lab[p.id];delete m.tt[p.id]}
+  if(v){const b=v>0?m.pos:m.neg;ts.forEach(t=>b[t]=(b[t]||0)+1);v>0?m.np++:m.nn++;m.lab[p.id]=v;m.tt[p.id]=p.title;
+    const ks=Object.keys(m.tt);if(ks.length>60)delete m.tt[ks[0]]}
+  if(v===1&&aiv[p.id]){delete aiv[p.id];store.set('aiv',aiv)}
+  saveML();
+}
+const ready=m=>m&&m.nn>=3&&m.np>=2;
+function judge(p){
+  const m=ml[p.topic];const v=m?.lab[p.id];
+  if(v===-1)return{hide:true,why:'あなたが「関係ない」にした論文'};
+  if(v===1)return{hide:false};
+  const txt=`${p.title} ${p.abs||''}`.toLowerCase();
+  const ex=(m?.ex||[]).find(w=>txt.includes(w.toLowerCase()));
+  if(ex)return{hide:true,why:`除外語「${ex}」を含む`};
+  if(aiv[p.id])return{hide:true,why:'ChatGPTの判定: '+aiv[p.id]};
+  if(!ready(m))return{hide:false};
+  let z=0;
+  for(const t of toks(p)){const a=m.neg[t]||0,b=m.pos[t]||0;if(a||b)z+=Math.log((a+1)/(m.nn+2))-Math.log((b+1)/(m.np+2))}
+  const pr=1/(1+Math.exp(-z));
+  return{hide:pr>=cfg.th,why:`学習モデルの判定: 関係ない確率 ${Math.round(pr*100)}%`,pr};
+}
+function topWords(m,dir){
+  const all=new Set([...Object.keys(m.pos),...Object.keys(m.neg)]);
+  return[...all].map(t=>{const a=m.neg[t]||0,b=m.pos[t]||0;return{t,n:dir<0?a:b,s:(Math.log((a+1)/(m.nn+2))-Math.log((b+1)/(m.np+2)))*-dir}})
+    .filter(x=>x.n>=2&&x.s>0.4).sort((x,y)=>y.s-x.s).slice(0,10)
+    .map(x=>x.t.startsWith('v:')?'雑誌: '+x.t.slice(2):x.t.startsWith('f:')?'分野: '+x.t.slice(2):x.t);
+}
+async function aiFilter(){
+  if(!cfg.aiJudge||!key)return;
+  const byT={};papers.filter(p=>!(p.id in aiv)&&!judge(p).hide).forEach(p=>(byT[p.topic]??=[]).push(p));
+  for(const[tid,all]of Object.entries(byT)){
+    const t=topics.find(x=>x.id===tid);if(!t)continue;
+    const m=M(tid);const ex=v=>Object.entries(m.lab).filter(([,x])=>x===v).map(([id])=>m.tt[id]).filter(Boolean).slice(-6);
+    const ps=all.slice(0,25);
+    setStatus(`ChatGPTで関連性を判定中…（${t.name}）`);
+    try{
+      const txt=await askGPT(`研究トピック「${t.name}」（検索語: ${t.q||'なし'}）の新着論文を仕分けます。\n関連ありの例: ${ex(1).join(' | ')||'なし'}\n関係ないの例: ${ex(-1).join(' | ')||'なし'}\n\n以下の論文が、このトピックを追う研究者にとって関係あるか判定してください。迷うものは関係ありにしてください。\n${ps.map((p,i)=>`[${i}] ${p.title} — ${(p.abs||'').slice(0,300)}`).join('\n')}\n\n出力はJSON配列のみ: [{"i":番号,"ok":true または false,"why":"関係ない場合の理由（日本語20字以内）"}]`);
+      const arr=JSON.parse(txt.slice(txt.indexOf('['),txt.lastIndexOf(']')+1));
+      arr.forEach(x=>{const p=ps[x.i];if(p)aiv[p.id]=x.ok===false?(x.why||'関係が薄い'):''});
+    }catch(e){setStatus('ChatGPTの判定を中止: '+e.message);break}
+  }
+  const ks=Object.keys(aiv);if(ks.length>3000)ks.slice(0,ks.length-3000).forEach(k=>delete aiv[k]);
+  store.set('aiv',aiv);
+}
+function renderLearn(){
+  const ids=[...topics.map(t=>[t.id,t.name]),['rec','他分野のおすすめ']];
+  const hidden=[...papers,...recs.items].map(p=>({p,j:judge(p)})).filter(x=>x.j.hide&&x.p.topic&&ml[x.p.topic]?.lab[x.p.id]!==-1);
+  $('#list').innerHTML=`<div class="recbox"><p><b>「関連あり／関係ない」を付けるほど、関係ない論文を自動で隠せるようになります。</b>各トピックで「関係ない」を3件、「関連あり」を2件以上付けると学習が有効になります。論文を開いたり保存したりすると「関連あり」として数えます。</p>
+    <div class="row"><label for="th" style="font-size:14px">隠す厳しさ</label><select id="th" style="width:auto"><option value="0.85">ゆるめ（確実に関係ないものだけ）</option><option value="0.7">ふつう</option><option value="0.55">きびしめ</option></select></div>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:14px"><input id="aiJudge" type="checkbox" style="width:auto;min-height:0"${cfg.aiJudge?' checked':''}${key?'':' disabled'}> ChatGPTにも新着の関連性を判定させる${key?'（取得のたびにAPI利用料がかかります）':'（OpenAI APIキーが必要です）'}</label></div>
+  ${ids.map(([id,nm])=>{const m=M(id);const ng=topWords(m,-1),ps=topWords(m,1);
+    return`<div class="lt"><div class="row" style="justify-content:space-between"><b>${esc(nm)}</b><span class="tag">${ready(m)?'学習モデル 有効':`あと 関係ない${Math.max(0,3-m.nn)}件・関連あり${Math.max(0,2-m.np)}件`}</span></div>
+    <div class="hint">関連あり ${m.np}件 / 関係ない ${m.nn}件</div>
+    ${ng.length?`<div class="wl"><span>関係ない論文によく出る語</span>${ng.map(w=>`<i class="n">${esc(w)}</i>`).join('')}</div>`:''}
+    ${ps.length?`<div class="wl"><span>関連ある論文によく出る語</span>${ps.map(w=>`<i>${esc(w)}</i>`).join('')}</div>`:''}
+    <div class="wl"><span>除外語（含む論文は必ず隠す）</span>${m.ex.map((w,i)=>`<button class="jc" data-exrm="${esc(id)}|${i}">${esc(w)} ✕</button>`).join('')||'<em class="hint">なし</em>'}</div>
+    <div class="row"><input id="ex-${esc(id)}" placeholder="除外語を追加（例: mouse, review）" style="flex:1"><button data-exadd="${esc(id)}">追加</button></div>
+    ${ng.length?`<p class="hint" style="margin:6px 0 0">上の「よく出る語」を押すと、除外語に追加できます。</p>`:''}
+    <div class="row" style="margin-top:6px"><button data-reset="${esc(id)}">このトピックの学習をリセット</button></div></div>`}).join('')}
+  <div class="grp">自動で隠した論文（${hidden.length}件）</div>
+  ${hidden.length?hidden.map(({p,j})=>`<article class="p hid"><div class="meta"><span class="tag">${esc(p.topic==='rec'?'おすすめ':tName(p.topic))}</span><span>${esc(j.why)}</span></div><h3 data-open="${esc(p.id)}">${esc(p.title)}</h3><div class="acts"><button data-fb="1" data-id="${esc(p.id)}">関係あった（戻す）</button><button data-fb="-1" data-id="${esc(p.id)}">関係ない（確定）</button></div></article>`).join(''):'<div class="empty">今のところ隠した論文はありません。</div>'}`;
+  $('#th').value=String(cfg.th);
 }
 function render(){
   const cnt=id=>papers.filter(p=>(id==='all'||p.topic===id)&&p.isNew).length;
-  const recItems=recs.items.filter(p=>!dismissed.has(p.id));
-  $('#chips').innerHTML=[['all','すべて'],...topics.map(t=>[t.id,t.name]),['rec','他分野のおすすめ'],['saved','保存済み']].map(([id,nm])=>{
-    const c=id==='saved'?Object.keys(saved).length:id==='rec'?recItems.length:cnt(id);
+  const recItems=recs.items.filter(p=>!dismissed.has(p.id)&&!judge(p).hide);
+  const nHid=papers.filter(p=>judge(p).hide).length;
+  $('#chips').innerHTML=[['all','すべて'],...topics.map(t=>[t.id,t.name]),['rec','他分野のおすすめ'],['saved','保存済み'],['learn','学習']].map(([id,nm])=>{
+    const c=id==='saved'?Object.keys(saved).length:id==='rec'?recItems.length:id==='learn'?0:cnt(id);
     return`<button class="chip${active===id?' on':''}" data-chip="${esc(id)}">${esc(nm)}${c?`<b>${c}</b>`:''}</button>`}).join('');
   if(active==='rec'){
     const head=`<div class="recbox"><p><b>あなたの関心から、普段読まない分野の論文を選んでいます。</b>登録トピック・保存した論文・開いた論文をもとに、あなたの主な分野を外して探します。${key?'ChatGPTが分野の組み合わせを提案し、その理由も書きます。':'OpenAI APIキーを入れると、ChatGPTが分野の組み合わせと理由を考えるようになります。'}</p>
@@ -246,9 +337,13 @@ function render(){
     $('#list').innerHTML=head+(recItems.length?recItems.map(p=>card(p,{rec:true})).join(''):'');
     return;
   }
-  const list=active==='saved'?Object.values(saved):papers.filter(p=>active==='all'||p.topic===active);
-  if(!list.length){$('#list').innerHTML=`<div class="empty">${active==='saved'?'保存した論文はまだありません。':'この期間の新着はありません。期間を延ばすか、キーワードを変えてみてください。'}</div>`;return}
-  $('#list').innerHTML=list.map(p=>card(p,{isNew:p.isNew&&active!=='saved'})).join('');
+  if(active==='learn')return renderLearn();
+  const inView=p=>active==='all'||p.topic===active;
+  const list=active==='saved'?Object.values(saved):papers.filter(p=>inView(p)&&!judge(p).hide);
+  const hid=active==='saved'?0:papers.filter(p=>inView(p)&&judge(p).hide).length;
+  const note=hid?`<p class="hint">学習により ${hid}件を非表示にしています（「学習」で確認・元に戻せます）</p>`:'';
+  if(!list.length){$('#list').innerHTML=note+`<div class="empty">${active==='saved'?'保存した論文はまだありません。':'この期間の新着はありません。期間を延ばすか、キーワードを変えてみてください。'}</div>`;return}
+  $('#list').innerHTML=note+list.map(p=>card(p,{isNew:p.isNew&&active!=='saved'})).join('');
 }
 const find=id=>papers.find(p=>p.id===id)||saved[id]||recs.items.find(p=>p.id===id);
 
@@ -301,7 +396,7 @@ async function buildRecs(){
     for(const pl of plans){
       recMsg(`論文を探しています… ${++i}/${plans.length}`);
       const got=await recSearch(pl.query,home,key?4:5);
-      got.filter(p=>!known.has(p.id)&&!dismissed.has(p.id)&&!ids.has(p.id)).slice(0,3).forEach(p=>{
+      got.filter(p=>!known.has(p.id)&&!dismissed.has(p.id)&&!ids.has(p.id)&&!judge(p).hide).slice(0,3).forEach(p=>{
         ids.add(p.id);
         items.push({...p,why:pl.why||'',field:pl.field?`${pl.field}${p.field?`（${p.field}）`:''}`:p.field});
       });
@@ -333,7 +428,7 @@ async function askGPT(text,pdf){
 }
 const gptLink=text=>'https://chatgpt.com/?q='+encodeURIComponent(text.slice(0,6000));
 async function autoSummarize(){
-  const todo=papers.filter(p=>p.isNew&&!sums[p.id]&&p.abs).slice(0,15);
+  const todo=papers.filter(p=>p.isNew&&!sums[p.id]&&p.abs&&!judge(p).hide).slice(0,15);
   let i=0;
   for(const p of todo){
     setStatus(`新着を要約中… ${++i}/${todo.length}`);
@@ -346,6 +441,8 @@ async function autoSummarize(){
 function openPaper(id){
   const p=find(id);if(!p)return;current=p;
   reads=[...reads.filter(r=>r.id!==p.id),{id:p.id,title:p.title,field:p.field||'',fieldId:p.fieldId||''}].slice(-30);store.set('reads',reads);
+  if(!ml[p.topic]?.lab[p.id]&&!judge(p).hide)label(p,1);
+  $('#rFb').innerHTML=fbBtns(p);
   $('#rTopic').textContent=p.topic==='rec'?(p.field||'他分野のおすすめ'):(tName(p.topic)||'保存');
   $('#rTitle').textContent=p.title;
   $('#rMeta').innerHTML=`<span>${esc(p.date)}</span><span>${esc(p.venue)}</span><span>${esc(p.authors.join(', '))}</span>`;
@@ -398,9 +495,18 @@ $('#chips').onclick=e=>{const b=e.target.closest('[data-chip]');if(!b)return;act
 $('#list').onclick=e=>{
   const o=e.target.closest('[data-open]');if(o)return openPaper(o.dataset.open);
   if(e.target.closest('#recBtn'))return buildRecs();
-  const no=e.target.closest('[data-nope]');if(no){dismissed.add(no.dataset.nope);store.set('dismissed',[...dismissed].slice(-2000));render();return}
-  const s=e.target.closest('[data-save]');if(s){const id=s.dataset.save;if(saved[id])delete saved[id];else{const p=find(id);saved[id]={...p,isNew:false}}store.set('saved',saved);render()}
+  const fb=e.target.closest('[data-fb]');if(fb){const p=find(fb.dataset.id);const v=+fb.dataset.fb;label(p,ml[p?.topic]?.lab[p?.id]===v&&active!=='learn'?0:v);render();return}
+  const s=e.target.closest('[data-save]');if(s){const id=s.dataset.save;if(saved[id])delete saved[id];else{const p=find(id);saved[id]={...p,isNew:false};if(!ml[p.topic]?.lab[id])label(p,1)}store.set('saved',saved);render();return}
+  const xa=e.target.closest('[data-exadd]');if(xa){const id=xa.dataset.exadd;const inp=document.getElementById('ex-'+id);const w=inp?.value.trim();if(w&&!M(id).ex.includes(w)){M(id).ex.push(w);saveML()}render();return}
+  const xr=e.target.closest('[data-exrm]');if(xr){const[id,i]=xr.dataset.exrm.split('|');M(id).ex.splice(+i,1);saveML();render();return}
+  const wn=e.target.closest('.wl i.n');if(wn&&active==='learn'){const id=wn.closest('.lt').querySelector('[data-exadd]').dataset.exadd;const w=wn.textContent.replace(/^(雑誌|分野): /,'');if(!M(id).ex.includes(w)){M(id).ex.push(w);saveML()}render();return}
+  const rs=e.target.closest('[data-reset]');if(rs){const id=rs.dataset.reset;const ex=M(id).ex;ml[id]={pos:{},neg:{},np:0,nn:0,lab:{},tt:{},ex};saveML();render();return}
 };
+$('#list').onchange=e=>{
+  if(e.target.id==='th'){cfg.th=+e.target.value;store.set('cfg',cfg);render()}
+  if(e.target.id==='aiJudge'){cfg.aiJudge=e.target.checked;store.set('cfg',cfg);if(cfg.aiJudge)aiFilter().then(render)}
+};
+$('#rFb').onclick=e=>{const b=e.target.closest('[data-fb]');if(!b||!current)return;const v=+b.dataset.fb;label(current,ml[current.topic]?.lab[current.id]===v?0:v);$('#rFb').innerHTML=fbBtns(current);render()};
 $('#rAI').onclick=e=>{const k=e.target.dataset.ai;if(!k||!current)return;const L={ja:'和訳',sum:'要約',exp:'解説',full:'PDF全文の解説'}[k];runAI(k,L,PROMPTS[k](current),k==='full'?current.pdf:null)};
 $('#rAsk').onclick=()=>{const q=$('#rQ').value.trim();if(!q||!current)return;runAI('q','質問: '+q,`以下の論文について質問に日本語で答えてください。\n\nTitle: ${current.title}\nAbstract: ${current.abs}\n\n質問: ${q}`,null);$('#rQ').value=''};
 

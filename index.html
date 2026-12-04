@@ -111,6 +111,11 @@ h1 i{display:inline-grid;place-items:center;width:34px;height:34px;border-radius
     <input id="tName" placeholder="表示名（例: LLM推論）">
     <input id="tQuery" placeholder="検索キーワード（英語・雑誌指定時は空欄でも可）">
     <p class="hint" style="margin:0">絞り込みのコツ: 語句は <code>"lung cancer"</code> のように "" で囲むとひとまとまりで探します。<code>OR</code> <code>AND</code> <code>NOT</code>（大文字）も使えます。例: <code>("lung cancer" OR NSCLC OR "lung adenocarcinoma") NOT mouse</code></p>
+    <label for="tMust1" style="font-size:14px">必ず含む語①（タイトルか要旨に、どれか1つが入っている論文だけ残す）</label>
+    <input id="tMust1" placeholder="例: tumor microenvironment, tumour microenvironment">
+    <label for="tMust2" style="font-size:14px">必ず含む語②（任意・①に加えてこれも必要）</label>
+    <input id="tMust2" placeholder="例: lung cancer, NSCLC, lung adenocarcinoma">
+    <p class="hint" style="margin:0">語はカンマで区切ります。ここに入れた条件は、検索結果を受け取ったあとにアプリが厳密にチェックします。</p>
     <label for="tScope" style="font-size:14px">キーワードを探す範囲</label>
     <select id="tScope"><option value="ta">タイトルと要旨（おすすめ）</option><option value="title">タイトルのみ（いちばん厳しい）</option><option value="all">全文まで（いちばん広い）</option></select>
     <div style="position:relative">
@@ -203,7 +208,14 @@ function mapWork(w,topic){
     field:w.primary_topic?.field?.display_name||'',fieldId:w.primary_topic?.field?.id||''};
 }
 async function fromArxiv(t){
-  const q=t.q.trim().split(/\s+/).map(w=>'all:'+w).join('+AND+');
+  const out=[];let prev=false;
+  for(const x of t.q.match(/"[^"]+"|\(|\)|[^\s()]+/g)||[]){
+    if(x==='('){if(prev)out.push('AND');out.push(x);prev=false;continue}
+    if(x===')'){out.push(x);prev=true;continue}
+    if(/^(AND|OR|NOT)$/.test(x)){out.push(x==='NOT'?'ANDNOT':x);prev=false;continue}
+    if(prev)out.push('AND');out.push('all:'+x);prev=true;
+  }
+  const q=encodeURIComponent(out.join(' '));
   const u=`https://export.arxiv.org/api/query?search_query=${q}&sortBy=submittedDate&sortOrder=descending&max_results=${cfg.per}`;
   const r=await fetch(u);if(!r.ok)throw new Error('arXiv '+r.status);
   const x=new DOMParser().parseFromString(await r.text(),'application/xml');
@@ -276,7 +288,10 @@ function judge(p){
   const m=ml[p.topic];const v=m?.lab[p.id];
   if(v===-1)return{hide:true,why:'あなたが「関係ない」にした論文'};
   if(v===1)return{hide:false};
-  const txt=`${p.title} ${p.abs||''}`.toLowerCase();
+  const txt=`${p.title} ${p.abs||''}`.toLowerCase().replace(/\s+/g,' ');
+  const tp=topics.find(x=>x.id===p.topic);
+  const miss=(tp?.must||[]).find(g=>!g.some(w=>txt.includes(w.toLowerCase())));
+  if(miss)return{hide:true,why:`必須語（${miss.join(' / ')}）を含まない`,must:true};
   const ex=(m?.ex||[]).find(w=>txt.includes(w.toLowerCase()));
   if(ex)return{hide:true,why:`除外語「${ex}」を含む`};
   if(aiv[p.id])return{hide:true,why:'ChatGPTの判定: '+aiv[p.id]};
@@ -311,7 +326,7 @@ async function aiFilter(){
 }
 function renderLearn(){
   const ids=[...topics.map(t=>[t.id,t.name]),['rec','他分野のおすすめ']];
-  const hidden=[...papers,...recs.items].map(p=>({p,j:judge(p)})).filter(x=>x.j.hide&&x.p.topic&&ml[x.p.topic]?.lab[x.p.id]!==-1);
+  const hidden=[...papers,...recs.items].map(p=>({p,j:judge(p)})).filter(x=>x.j.hide&&!x.j.must&&x.p.topic&&ml[x.p.topic]?.lab[x.p.id]!==-1);
   $('#list').innerHTML=`<div class="recbox"><p><b>「関連あり／関係ない」を付けるほど、関係ない論文を自動で隠せるようになります。</b>各トピックで「関係ない」を3件、「関連あり」を2件以上付けると学習が有効になります。論文を開いたり保存したりすると「関連あり」として数えます。</p>
     <div class="row"><label for="th" style="font-size:14px">隠す厳しさ</label><select id="th" style="width:auto"><option value="0.85">ゆるめ（確実に関係ないものだけ）</option><option value="0.7">ふつう</option><option value="0.55">きびしめ</option></select></div>
     <label style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:14px"><input id="aiJudge" type="checkbox" style="width:auto;min-height:0"${cfg.aiJudge?' checked':''}${key?'':' disabled'}> ChatGPTにも新着の関連性を判定させる${key?'（取得のたびにAPI利用料がかかります）':'（OpenAI APIキーが必要です）'}</label></div>
@@ -473,7 +488,7 @@ const show=s=>$(s).classList.add('show');
 document.querySelectorAll('.sheet').forEach(s=>s.addEventListener('click',e=>{if(e.target===s||e.target.hasAttribute('data-close'))s.classList.remove('show')}));
 document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.sheet.show').forEach(s=>s.classList.remove('show'))});
 function renderTopics(){
-  $('#topicList').innerHTML=topics.map(t=>`<div class="tp"><div class="row" style="justify-content:space-between"><b>${esc(t.name)}</b><span class="tag">${t.src==='arxiv'?'arXiv':'OpenAlex'}</span></div><div class="hint">${esc(t.q||'（キーワードなし）')}${t.q&&t.src!=='arxiv'?`　範囲: ${{title:'タイトルのみ',ta:'タイトルと要旨',all:'全文まで'}[t.scope||'ta']}`:''}</div>${t.journals?.length?`<div class="hint">雑誌: ${esc(t.journals.map(j=>j.name).join(' / '))}</div>`:''}<div class="row"><button data-edit="${esc(t.id)}">編集</button><button data-up="${esc(t.id)}" aria-label="上へ">↑</button><button data-down="${esc(t.id)}" aria-label="下へ">↓</button><button data-del="${esc(t.id)}">削除</button></div></div>`).join('')||'<p class="hint">トピックがありません。</p>';
+  $('#topicList').innerHTML=topics.map(t=>`<div class="tp"><div class="row" style="justify-content:space-between"><b>${esc(t.name)}</b><span class="tag">${t.src==='arxiv'?'arXiv':'OpenAlex'}</span></div>${t.must?.length?`<div class="hint">必須語: ${esc(t.must.map(g=>g.join(' / ')).join('　かつ　'))}</div>`:''}<div class="hint">${esc(t.q||'（キーワードなし）')}${t.q&&t.src!=='arxiv'?`　範囲: ${{title:'タイトルのみ',ta:'タイトルと要旨',all:'全文まで'}[t.scope||'ta']}`:''}</div>${t.journals?.length?`<div class="hint">雑誌: ${esc(t.journals.map(j=>j.name).join(' / '))}</div>`:''}<div class="row"><button data-edit="${esc(t.id)}">編集</button><button data-up="${esc(t.id)}" aria-label="上へ">↑</button><button data-down="${esc(t.id)}" aria-label="下へ">↓</button><button data-del="${esc(t.id)}">削除</button></div></div>`).join('')||'<p class="hint">トピックがありません。</p>';
   $('#days').value=cfg.days;$('#per').value=cfg.per;
 }
 $('#openTopics').onclick=()=>{renderTopics();show('#sTopics')};
@@ -489,9 +504,10 @@ $('#jQuery').oninput=()=>{clearTimeout(jTimer);const q=$('#jQuery').value.trim()
 $('#jSug').onclick=e=>{const b=e.target.closest('[data-jid]');if(!b)return;if(!jPick.some(j=>j.id===b.dataset.jid))jPick.push({id:b.dataset.jid,name:b.dataset.jname});$('#jQuery').value='';$('#jSug').classList.remove('show');renderJSel()};
 $('#jSel').onclick=e=>{const i=e.target.closest('[data-jrm]')?.dataset.jrm;if(i==null)return;jPick.splice(+i,1);renderJSel()};
 let editing=null;
-function resetForm(){editing=null;$('#tName').value=$('#tQuery').value='';$('#tScope').value='ta';jPick=[];renderJSel();$('#tSrc').value='openalex';$('#addTopic').textContent='追加';$('#tFormTitle').textContent='トピックを追加';$('#cancelEdit').hidden=true;$('#tForm').classList.remove('editing')}
+function resetForm(){editing=null;$('#tName').value=$('#tQuery').value=$('#tMust1').value=$('#tMust2').value='';$('#tScope').value='ta';jPick=[];renderJSel();$('#tSrc').value='openalex';$('#addTopic').textContent='追加';$('#tFormTitle').textContent='トピックを追加';$('#cancelEdit').hidden=true;$('#tForm').classList.remove('editing')}
 $('#addTopic').onclick=()=>{const q=$('#tQuery').value.trim();if(!q&&!jPick.length)return;
-  const data={name:$('#tName').value.trim()||q||jPick.map(j=>j.name).join('・'),q,src:jPick.length?'openalex':$('#tSrc').value,journals:jPick,scope:$('#tScope').value};
+  const data={name:$('#tName').value.trim()||q||jPick.map(j=>j.name).join('・'),q,src:jPick.length?'openalex':$('#tSrc').value,journals:jPick,scope:$('#tScope').value,
+    must:[$('#tMust1').value,$('#tMust2').value].map(s=>s.split(/[,、，]/).map(w=>w.trim()).filter(Boolean)).filter(g=>g.length)};
   const t=editing&&topics.find(x=>x.id===editing);
   if(t)Object.assign(t,data);else topics.push({id:'t'+Date.now(),...data});
   store.set('topics',topics);resetForm();renderTopics();refresh()};
@@ -499,7 +515,7 @@ $('#cancelEdit').onclick=resetForm;
 $('#topicList').onclick=e=>{
   const b=e.target.closest('button');if(!b)return;const d=b.dataset;
   if(d.edit){const t=topics.find(x=>x.id===d.edit);if(!t)return;editing=t.id;
-    $('#tName').value=t.name;$('#tQuery').value=t.q||'';$('#tScope').value=t.scope||'ta';jPick=[...(t.journals||[])];renderJSel();if(!jPick.length)$('#tSrc').value=t.src||'openalex';
+    $('#tName').value=t.name;$('#tQuery').value=t.q||'';$('#tScope').value=t.scope||'ta';$('#tMust1').value=(t.must?.[0]||[]).join(', ');$('#tMust2').value=(t.must?.[1]||[]).join(', ');jPick=[...(t.journals||[])];renderJSel();if(!jPick.length)$('#tSrc').value=t.src||'openalex';
     $('#addTopic').textContent='更新';$('#tFormTitle').textContent=`「${t.name}」を編集中`;$('#cancelEdit').hidden=false;$('#tForm').classList.add('editing');
     $('#tForm').scrollIntoView({behavior:'smooth',block:'center'});$('#tName').focus({preventScroll:true});return}
   const mv=d.up||d.down;if(mv){const i=topics.findIndex(x=>x.id===mv);const j=d.up?i-1:i+1;if(i<0||j<0||j>=topics.length)return;[topics[i],topics[j]]=[topics[j],topics[i]];store.set('topics',topics);renderTopics();render();return}

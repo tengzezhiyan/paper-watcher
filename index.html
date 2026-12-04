@@ -63,6 +63,11 @@ h1 i{display:inline-grid;place-items:center;width:34px;height:34px;border-radius
 .sum.ai{border-left:3px solid var(--acc);padding-left:10px}
 .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .acts a,.acts button{min-height:40px;display:inline-flex;align-items:center;padding:0 12px;border-radius:10px;border:1px solid var(--line);text-decoration:none;font-size:14px;background:transparent}
+.p.rec{box-shadow:inset 4px 0 0 #2f6f8f}
+.why{font-size:14px;margin:8px 0 0;background:var(--soft);border-radius:10px;padding:8px 12px}
+.why b{display:block;font-size:12px;color:var(--acc)}
+.recbox{background:var(--card);border:1px dashed var(--line);border-radius:14px;padding:14px 18px;font-size:15px}
+.recbox p{margin:0 0 8px}
 .empty{text-align:center;color:var(--mute);padding:40px 10px}
 </style>
 <div class="wrap"><div class="list" id="list"></div></div>
@@ -170,14 +175,17 @@ async function fromOpenAlex(t){
   if(t.journals?.length)f+=`,primary_location.source.id:${t.journals.map(j=>j.id).join('|')}`;
   else f+=',has_abstract:true';
   const j=await oaFetch(oa('works',`${t.q?`search=${encodeURIComponent(t.q)}&`:''}filter=${encodeURIComponent(f)}&sort=publication_date:desc&per_page=${cfg.per}`));
-  return j.results.map(w=>{
-    const loc=w.best_oa_location||w.primary_location||{};
-    let pdf=okUrl(loc.pdf_url)||okUrl(w.primary_location?.pdf_url);
-    const arx=(w.locations||[]).find(l=>/arxiv\.org/.test(l.landing_page_url||''));
-    if(!pdf&&arx)pdf=okUrl((arx.landing_page_url||'').replace('/abs/','/pdf/'));
-    return{id:w.id,title:w.display_name||'(無題)',authors:(w.authorships||[]).map(a=>a.author?.display_name).filter(Boolean),
-      date:w.publication_date,venue:w.primary_location?.source?.display_name||'',abs:absFromInv(w.abstract_inverted_index),
-      url:okUrl(w.doi)||okUrl(w.primary_location?.landing_page_url)||okUrl(w.id),pdf,topic:t.id}});
+  return j.results.map(w=>mapWork(w,t.id));
+}
+function mapWork(w,topic){
+  const loc=w.best_oa_location||w.primary_location||{};
+  let pdf=okUrl(loc.pdf_url)||okUrl(w.primary_location?.pdf_url);
+  const arx=(w.locations||[]).find(l=>/arxiv\.org/.test(l.landing_page_url||''));
+  if(!pdf&&arx)pdf=okUrl((arx.landing_page_url||'').replace('/abs/','/pdf/'));
+  return{id:w.id,title:w.display_name||'(無題)',authors:(w.authorships||[]).map(a=>a.author?.display_name).filter(Boolean),
+    date:w.publication_date,venue:w.primary_location?.source?.display_name||'',abs:absFromInv(w.abstract_inverted_index),
+    url:okUrl(w.doi)||okUrl(w.primary_location?.landing_page_url)||okUrl(w.id),pdf,topic,
+    field:w.primary_topic?.field?.display_name||'',fieldId:w.primary_topic?.field?.id||''};
 }
 async function fromArxiv(t){
   const q=t.q.trim().split(/\s+/).map(w=>'all:'+w).join('+AND+');
@@ -212,24 +220,98 @@ const setStatus=m=>$('#status').textContent=m;
 /* ---------- 一覧 ---------- */
 const tName=id=>topics.find(t=>t.id===id)?.name||'';
 function firstSentences(s,n=2){const m=s.match(/[^.!?。]+[.!?。]+/g);return m?m.slice(0,n).join(' '):s.slice(0,240)}
+function card(p,{isNew=false,rec=false}={}){
+  const ai=sums[p.id];
+  const label=rec?(p.field||'他分野'):(tName(p.topic)||'保存');
+  return`<article class="p${isNew?' new':''}${rec?' rec':''}">
+    <div class="meta"><span class="tag">${esc(label)}</span>${isNew?'<span class="tag">NEW</span>':''}<span>${esc(p.date)}</span><span>${esc(p.venue)}</span></div>
+    <h3 data-open="${esc(p.id)}">${esc(p.title)}</h3>
+    <div class="meta">${esc(p.authors.slice(0,4).join(', '))}${p.authors.length>4?' ほか':''}</div>
+    ${rec&&p.why?`<p class="why"><b>おすすめの理由</b>${esc(p.why)}</p>`:''}
+    <p class="sum${ai?' ai':''}">${esc(ai||firstSentences(p.abs||'（アブストラクトなし）'))}</p>
+    <div class="acts"><button data-open="${esc(p.id)}">読む・解説</button>${p.pdf?`<a href="${esc(p.pdf)}" target="_blank" rel="noopener">PDF</a>`:''}${p.url?`<a href="${esc(p.url)}" target="_blank" rel="noopener">論文ページ</a>`:''}<button data-save="${esc(p.id)}">${saved[p.id]?'保存済み ✓':'保存'}</button>${rec?`<button data-nope="${esc(p.id)}">興味なし</button>`:''}</div>
+  </article>`;
+}
 function render(){
   const cnt=id=>papers.filter(p=>(id==='all'||p.topic===id)&&p.isNew).length;
-  $('#chips').innerHTML=[['all','すべて'],...topics.map(t=>[t.id,t.name]),['saved','保存済み']].map(([id,nm])=>{
-    const c=id==='saved'?Object.keys(saved).length:cnt(id);
+  const recItems=recs.items.filter(p=>!dismissed.has(p.id));
+  $('#chips').innerHTML=[['all','すべて'],...topics.map(t=>[t.id,t.name]),['rec','他分野のおすすめ'],['saved','保存済み']].map(([id,nm])=>{
+    const c=id==='saved'?Object.keys(saved).length:id==='rec'?recItems.length:cnt(id);
     return`<button class="chip${active===id?' on':''}" data-chip="${esc(id)}">${esc(nm)}${c?`<b>${c}</b>`:''}</button>`}).join('');
+  if(active==='rec'){
+    const head=`<div class="recbox"><p><b>あなたの関心から、普段読まない分野の論文を選んでいます。</b>登録トピック・保存した論文・開いた論文をもとに、あなたの主な分野を外して探します。${key?'ChatGPTが分野の組み合わせを提案し、その理由も書きます。':'OpenAI APIキーを入れると、ChatGPTが分野の組み合わせと理由を考えるようになります。'}</p>
+      ${recs.home.length?`<p class="hint">あなたの主な分野（おすすめから除外）: ${esc(recs.home.map(h=>h.name).join(' / '))}</p>`:''}
+      <div class="row"><button class="pri" id="recBtn">${recItems.length?'おすすめを更新':'おすすめを探す'}</button>${recs.at?`<span class="hint">${esc(new Date(recs.at).toLocaleString('ja-JP'))} 更新</span>`:''}</div>
+      <div class="status" id="recMsg"></div></div>`;
+    $('#list').innerHTML=head+(recItems.length?recItems.map(p=>card(p,{rec:true})).join(''):'');
+    return;
+  }
   const list=active==='saved'?Object.values(saved):papers.filter(p=>active==='all'||p.topic===active);
   if(!list.length){$('#list').innerHTML=`<div class="empty">${active==='saved'?'保存した論文はまだありません。':'この期間の新着はありません。期間を延ばすか、キーワードを変えてみてください。'}</div>`;return}
-  $('#list').innerHTML=list.map((p,i)=>{
-    const ai=sums[p.id];
-    return`<article class="p${p.isNew&&active!=='saved'?' new':''}">
-      <div class="meta"><span class="tag">${esc(tName(p.topic)||'保存')}</span>${p.isNew&&active!=='saved'?'<span class="tag">NEW</span>':''}<span>${esc(p.date)}</span><span>${esc(p.venue)}</span></div>
-      <h3 data-open="${esc(p.id)}">${esc(p.title)}</h3>
-      <div class="meta">${esc(p.authors.slice(0,4).join(', '))}${p.authors.length>4?' ほか':''}</div>
-      <p class="sum${ai?' ai':''}">${esc(ai||firstSentences(p.abs||'（アブストラクトなし）'))}</p>
-      <div class="acts"><button data-open="${esc(p.id)}">読む・解説</button>${p.pdf?`<a href="${esc(p.pdf)}" target="_blank" rel="noopener">PDF</a>`:''}${p.url?`<a href="${esc(p.url)}" target="_blank" rel="noopener">論文ページ</a>`:''}<button data-save="${esc(p.id)}">${saved[p.id]?'保存済み ✓':'保存'}</button></div>
-    </article>`}).join('');
+  $('#list').innerHTML=list.map(p=>card(p,{isNew:p.isNew&&active!=='saved'})).join('');
 }
-const find=id=>papers.find(p=>p.id===id)||saved[id];
+const find=id=>papers.find(p=>p.id===id)||saved[id]||recs.items.find(p=>p.id===id);
+
+/* ---------- 他分野のおすすめ ---------- */
+let recs=store.get('recs',{at:0,items:[],home:[]});
+let reads=store.get('reads',[]);
+let dismissed=new Set(store.get('dismissed',[]));
+let recBusy=false;
+const recMsg=m=>{const el=$('#recMsg');if(el)el.textContent=m};
+async function homeFields(){
+  const since=new Date();since.setFullYear(since.getFullYear()-2);
+  const score=new Map();
+  const add=(k,name,w)=>{if(!k||!name)return;const s=score.get(k)||{key:k,name,n:0};s.n+=w;score.set(k,s)};
+  for(const t of topics.filter(t=>t.q).slice(0,6)){
+    const j=await oaFetch(oa('works',`search=${encodeURIComponent(t.q)}&filter=${encodeURIComponent('from_publication_date:'+ymd(since))}&group_by=primary_topic.field.id`));
+    (j.group_by||[]).filter(g=>g.key&&!/unknown/i.test(g.key)).slice(0,2).forEach((g,i)=>add(g.key,g.key_display_name,i?1:3));
+  }
+  [...Object.values(saved),...reads].forEach(p=>add(p.fieldId,p.field,1));
+  return[...score.values()].sort((a,b)=>b.n-a.n).slice(0,3);
+}
+async function recSearch(q,home,n){
+  const since=new Date();since.setDate(since.getDate()-120);
+  let f=`from_publication_date:${ymd(since)},has_abstract:true,type:article|preprint`;
+  home.forEach(h=>f+=`,primary_topic.field.id:!${h.key}`);
+  const j=await oaFetch(oa('works',`search=${encodeURIComponent(q)}&filter=${encodeURIComponent(f)}&per_page=${n}`));
+  return(j.results||[]).map(w=>mapWork(w,'rec'));
+}
+function interestText(){
+  const t=topics.map(t=>`${t.name}（${t.q||t.journals?.map(j=>j.name).join(', ')||''}）`).join(' / ');
+  const s=Object.values(saved).slice(-10).map(p=>p.title);
+  const r=reads.slice(-10).map(p=>p.title);
+  return`登録トピック: ${t}\n保存した論文: ${s.join(' | ')||'なし'}\n最近開いた論文: ${r.join(' | ')||'なし'}`;
+}
+async function buildRecs(){
+  if(recBusy)return;recBusy=true;
+  try{
+    if(!topics.some(t=>t.q)&&!Object.keys(saved).length)throw new Error('キーワード付きのトピックを1つ以上登録するか、論文を保存してください');
+    recMsg('あなたの主な分野を調べています…');
+    const home=await homeFields();
+    const known=new Set([...papers.map(p=>p.id),...Object.keys(saved)]);
+    let plans=[];
+    if(key){
+      recMsg('ChatGPTが他分野の組み合わせを考えています…');
+      const txt=await askGPT(`あなたは研究者の読書アドバイザーです。以下はユーザーの関心です。\n${interestText()}\nユーザーの主な分野: ${home.map(h=>h.name).join(', ')||'不明'}\n\nこの主な分野の「外」にあり、ユーザーの研究に新しい視点・手法・応用・類推をもたらしそうな分野を5つ提案してください。意外性はあっても、つながりは具体的に。\n出力はJSON配列のみ（前後に文章を書かない）:\n[{"field":"分野名（日本語）","query":"論文検索用の英語キーワード3〜6語","why":"なぜこのユーザーが読むと良いか（日本語で1〜2文、ユーザーの関心に具体的に触れる）"}]`);
+      try{plans=JSON.parse(txt.slice(txt.indexOf('['),txt.lastIndexOf(']')+1)).filter(x=>x&&x.query).slice(0,5)}catch{plans=[]}
+    }
+    if(!plans.length)plans=topics.filter(t=>t.q).slice(0,5).map(t=>({query:t.q,why:`「${t.name}」と同じテーマを、あなたの分野の外から扱った論文です。`}));
+    const items=[];const ids=new Set();
+    let i=0;
+    for(const pl of plans){
+      recMsg(`論文を探しています… ${++i}/${plans.length}`);
+      const got=await recSearch(pl.query,home,key?4:5);
+      got.filter(p=>!known.has(p.id)&&!dismissed.has(p.id)&&!ids.has(p.id)).slice(0,3).forEach(p=>{
+        ids.add(p.id);
+        items.push({...p,why:pl.why||'',field:pl.field?`${pl.field}${p.field?`（${p.field}）`:''}`:p.field});
+      });
+    }
+    recs={at:Date.now(),items,home};store.set('recs',recs);
+    render();
+    recMsg(items.length?`${items.length}件のおすすめが見つかりました。`:'条件に合う論文が見つかりませんでした。トピックを増やすと見つかりやすくなります。');
+  }catch(e){recMsg('おすすめを作れませんでした: '+e.message)}
+  finally{recBusy=false}
+}
 
 /* ---------- ChatGPT ---------- */
 const PROMPTS={
@@ -263,7 +345,8 @@ async function autoSummarize(){
 /* ---------- 読書シート ---------- */
 function openPaper(id){
   const p=find(id);if(!p)return;current=p;
-  $('#rTopic').textContent=tName(p.topic)||'保存';
+  reads=[...reads.filter(r=>r.id!==p.id),{id:p.id,title:p.title,field:p.field||'',fieldId:p.fieldId||''}].slice(-30);store.set('reads',reads);
+  $('#rTopic').textContent=p.topic==='rec'?(p.field||'他分野のおすすめ'):(tName(p.topic)||'保存');
   $('#rTitle').textContent=p.title;
   $('#rMeta').innerHTML=`<span>${esc(p.date)}</span><span>${esc(p.venue)}</span><span>${esc(p.authors.join(', '))}</span>`;
   $('#rLinks').innerHTML=(p.pdf?`<a href="${esc(p.pdf)}" target="_blank" rel="noopener">PDFを開く</a>`:'<span class="hint">オープンアクセスのPDFが見つかりませんでした</span>')+(p.url?`<a href="${esc(p.url)}" target="_blank" rel="noopener">論文ページ</a>`:'');
@@ -314,6 +397,8 @@ $('#refresh').onclick=refresh;
 $('#chips').onclick=e=>{const b=e.target.closest('[data-chip]');if(!b)return;active=b.dataset.chip;render()};
 $('#list').onclick=e=>{
   const o=e.target.closest('[data-open]');if(o)return openPaper(o.dataset.open);
+  if(e.target.closest('#recBtn'))return buildRecs();
+  const no=e.target.closest('[data-nope]');if(no){dismissed.add(no.dataset.nope);store.set('dismissed',[...dismissed].slice(-2000));render();return}
   const s=e.target.closest('[data-save]');if(s){const id=s.dataset.save;if(saved[id])delete saved[id];else{const p=find(id);saved[id]={...p,isNew:false}}store.set('saved',saved);render()}
 };
 $('#rAI').onclick=e=>{const k=e.target.dataset.ai;if(!k||!current)return;const L={ja:'和訳',sum:'要約',exp:'解説',full:'PDF全文の解説'}[k];runAI(k,L,PROMPTS[k](current),k==='full'?current.pdf:null)};

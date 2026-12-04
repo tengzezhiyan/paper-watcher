@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>論文ウォッチャー</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Noto+Serif+JP:wght@600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 静かな研究室の朝刊。IDEA: 学術誌の新着目次。PICTURE: 論文カードの束そのもの。
+   COLOUR: 紙白 / 墨 / 朱の印。TYPE: Noto Serif JP の見出し + Noto Sans JP。LAYOUT: 上にトピック帯、下に新着リスト、読書は全画面シート。 */
+:root{color-scheme:light dark;--bg:light-dark(#f6f4ef,#14161a);--card:light-dark(#fff,#1d2026);--ink:light-dark(#1b1d22,#e9e7e1);--mute:light-dark(#686b73,#9a9da5);--line:light-dark(#e2ded4,#2c3038);--acc:light-dark(#c8361f,#ff7a5c);--soft:light-dark(#fbe9e4,#3a221d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 "Noto Sans JP",system-ui,sans-serif;overflow-x:clip}
+button,input,select,textarea{font:inherit;color:inherit}
+button{min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input,select,textarea{min-height:44px;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);font-size:16px;width:100%}
+a{color:var(--acc)}
+.wrap{max-width:900px;margin:0 auto;padding:0 max(4vw,14px)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{padding:22px 0 10px}
+h1{font:600 clamp(26px,5vw,36px)/1.1 "Noto Serif JP",serif;margin:0;display:flex;align-items:center;gap:10px}
+h1 i{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--acc);color:#fff;font:700 15px "Noto Sans JP";font-style:normal}
+.sub{color:var(--mute);font-size:14px;margin:6px 0 0}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 6px}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:6px 0 10px}
+.chip{flex:none;border-radius:999px;padding:0 14px;white-space:nowrap}
+.chip.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.chip b{color:var(--acc);margin-left:6px}
+.chip.on b{color:var(--acc)}
+.status{font-size:14px;color:var(--mute);min-height:22px}
+</style>
+<div class="wrap">
+<header>
+  <h1><i>新</i>論文ウォッチャー</h1>
+  <p class="sub">トピックごとの新着論文を開くたびに自動で集め、要約・PDF・ChatGPTでの和訳と解説までつなぎます。</p>
+  <div class="bar">
+    <button class="pri" id="refresh">新着を取得</button>
+    <button id="openTopics">トピック設定</button>
+    <button id="openSettings">APIキー設定</button>
+  </div>
+  <div class="chips" id="chips"></div>
+  <div class="status" id="status"></div>
+</header>
+</div>
+
+<style>
+.list{display:grid;gap:12px;padding-bottom:60px}
+.p{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.p.new{border-color:var(--acc);box-shadow:inset 4px 0 0 var(--acc)}
+.p h3{font:600 17px/1.45 "Noto Serif JP",serif;margin:4px 0 6px;cursor:pointer}
+.meta{font-size:13px;color:var(--mute);display:flex;gap:4px 12px;flex-wrap:wrap}
+.tag{font-size:12px;background:var(--soft);color:var(--acc);border-radius:6px;padding:1px 8px;font-weight:700}
+.sum{font-size:15px;margin:8px 0 0}
+.sum.ai{border-left:3px solid var(--acc);padding-left:10px}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.acts a,.acts button{min-height:40px;display:inline-flex;align-items:center;padding:0 12px;border-radius:10px;border:1px solid var(--line);text-decoration:none;font-size:14px;background:transparent}
+.empty{text-align:center;color:var(--mute);padding:40px 10px}
+</style>
+<div class="wrap"><div class="list" id="list"></div></div>
+
+<style>
+.sheet{position:fixed;inset:0;background:rgb(0 0 0/.45);display:none;z-index:10}
+.sheet.show{display:block}
+.panel{position:absolute;inset:4vh 0 0;margin:0 auto;max-width:860px;background:var(--bg);border-radius:18px 18px 0 0;overflow-y:auto;padding:18px max(4vw,16px) 40px}
+.ph{display:flex;justify-content:space-between;align-items:center;gap:10px;position:sticky;top:-18px;background:var(--bg);padding:8px 0;z-index:1}
+.ph h2{font:600 20px/1.3 "Noto Serif JP",serif;margin:0}
+.field{margin:12px 0}.field label{display:block;font-size:14px;font-weight:500;margin-bottom:4px}
+.hint{font-size:13px;color:var(--mute);margin:4px 0 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.tp{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin:8px 0;display:grid;gap:8px}
+.ans{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;white-space:pre-wrap;font-size:15px;margin-top:10px}
+.ans h4{margin:0 0 6px;font-size:13px;color:var(--acc)}
+.abs{font-size:15px;background:var(--card);border-radius:12px;padding:14px 16px;border:1px solid var(--line)}
+.sug{position:absolute;left:0;right:0;top:100%;z-index:2;background:var(--card);border:1px solid var(--line);border-radius:10px;margin-top:4px;display:none;max-height:300px;overflow-y:auto}
+.sug.show{display:block}
+.sug button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:8px 12px;line-height:1.4}
+.sug small{display:block;color:var(--mute);font-size:12px}
+.jc{min-height:36px;border-radius:999px;padding:0 12px;font-size:14px;background:var(--soft);border-color:transparent;color:var(--acc)}
+.grp{font-size:13px;color:var(--mute);margin:16px 0 6px;font-weight:700}
+</style>
+
+<div class="sheet" id="sTopics"><div class="panel">
+  <div class="ph"><h2>トピック設定</h2><button data-close>閉じる</button></div>
+  <p class="hint">キーワードは英語がおすすめです（例: <code>large language model reasoning</code>）。複数語は関連度順で検索されます。</p>
+  <div id="topicList"></div>
+  <div class="tp">
+    <input id="tName" placeholder="表示名（例: LLM推論）">
+    <input id="tQuery" placeholder="検索キーワード（英語・雑誌指定時は空欄でも可）">
+    <div style="position:relative">
+      <input id="jQuery" placeholder="雑誌を追加（例: Nature, Cell, NeurIPS）" autocomplete="off">
+      <div class="sug" id="jSug"></div>
+    </div>
+    <div class="row" id="jSel"></div>
+    <p class="hint" style="margin:0">雑誌を選ぶとOpenAlexで検索し、その雑誌の論文だけに絞ります（複数選ぶといずれかに掲載されたもの）。</p>
+    <div class="row"><select id="tSrc" style="flex:1"><option value="openalex">OpenAlex（全分野・雑誌含む）</option><option value="arxiv">arXiv（プレプリント）</option></select><button class="pri" id="addTopic">追加</button></div>
+  </div>
+  <div class="field"><label for="days">何日前までを新着とするか</label><input id="days" type="number" min="1" max="60" value="7"></div>
+  <div class="field"><label for="per">1トピックあたりの件数</label><input id="per" type="number" min="5" max="50" value="20"></div>
+</div></div>
+
+<div class="sheet" id="sSettings"><div class="panel">
+  <div class="ph"><h2>APIキー設定</h2><button data-close>閉じる</button></div>
+  <p class="hint">APIキーなしでも各論文の「ChatGPTで開く」からChatGPTアプリ／サイトに質問を送れます。APIキーを入れると、アプリ内で和訳・要約・解説が完結します。</p>
+  <div class="field"><label for="oaKey">OpenAlex APIキー（論文・雑誌の検索に必須・無料）</label><input id="oaKey" type="password" placeholder="openalex.org/settings/api で取得" autocomplete="off"><p class="hint"><a href="https://openalex.org/settings/api" target="_blank" rel="noopener">openalex.org</a> で無料アカウントを作ると、設定ページにキーが表示されます。</p></div>
+  <div class="field"><label for="key">OpenAI APIキー</label><input id="key" type="password" placeholder="sk-..." autocomplete="off"><p class="hint">キーはこの端末のブラウザ内にだけ保存され、OpenAI以外には送信されません。共有端末では入れないでください。</p></div>
+  <div class="field"><label for="model">モデル名</label><input id="model" value="gpt-5-mini"><p class="hint">OpenAIのダッシュボードで使えるモデル名を入れてください。</p></div>
+  <div class="field"><label><input id="autoSum" type="checkbox" style="width:auto;min-height:0"> 新着論文を自動で日本語要約する（APIの利用料がかかります）</label></div>
+  <div class="row"><button class="pri" id="saveSet">保存</button><button id="testKey">接続テスト</button></div>
+  <div class="status" id="setMsg"></div>
+</div></div>
+
+<div class="sheet" id="sRead"><div class="panel">
+  <div class="ph"><span class="tag" id="rTopic"></span><button data-close>閉じる</button></div>
+  <h2 id="rTitle" style="font:600 22px/1.4 'Noto Serif JP',serif;margin:6px 0"></h2>
+  <div class="meta" id="rMeta"></div>
+  <div class="acts" id="rLinks"></div>
+  <div class="grp">アブストラクト（原文）</div>
+  <div class="abs" id="rAbs"></div>
+  <div class="grp">アプリ内でChatGPTに頼む</div>
+  <div class="acts" id="rAI"></div>
+  <div class="grp">ChatGPTアプリ／サイトで開く（APIキー不要）</div>
+  <div class="acts" id="rGPT"></div>
+  <div id="rOut"></div>
+  <div class="grp">この論文について質問する</div>
+  <div class="row"><textarea id="rQ" rows="2" style="flex:1" placeholder="例: 先行研究との違いは？ 実験の限界は？"></textarea><button class="pri" id="rAsk">質問</button></div>
+</div></div>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const okUrl=u=>typeof u==='string'&&/^https:\/\//.test(u)?u:'';
+const store={get(k,d){try{const v=localStorage.getItem('pw_'+k);return v==null?d:JSON.parse(v)}catch{return d}},set(k,v){try{localStorage.setItem('pw_'+k,JSON.stringify(v))}catch{}}};
+
+let topics=store.get('topics',[
+  {id:'t1',name:'LLMエージェント',q:'large language model agents',src:'arxiv'},
+  {id:'t2',name:'睡眠と記憶',q:'sleep memory consolidation',src:'openalex'}]);
+let cfg=store.get('cfg',{days:7,per:20,model:'gpt-5-mini',autoSum:false});
+let key=store.get('key','');
+let oaKey=store.get('oaKey','');
+const oa=(path,params)=>`https://api.openalex.org/${path}?${params}${oaKey?`&api_key=${encodeURIComponent(oaKey)}`:''}`;
+async function oaFetch(url){
+  let r;try{r=await fetch(url)}catch{throw new Error('通信できません（ネット接続か、ファイルをプレビュー画面で開いていないか確認してください）')}
+  if(r.ok)return r.json();
+  const b=await r.json().catch(()=>({}));const m=b.message||b.error||'';
+  if(r.status===401||r.status===403)throw new Error('OpenAlexのAPIキーが無効です。APIキー設定を確認してください');
+  if(r.status===429)throw new Error(oaKey?'OpenAlexの1日の利用枠を超えました':'OpenAlexのAPIキーが未設定です（キーなしでは利用枠がほぼありません）。APIキー設定で入れてください');
+  throw new Error(`OpenAlex ${r.status} ${m}`.trim());
+}
+let seen=new Set(store.get('seen',[]));
+let saved=store.get('saved',{});
+let sums=store.get('sums',{});
+let papers=[];let active='all';let current=null;
+
+/* ---------- 取得 ---------- */
+const ymd=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+function absFromInv(inv){if(!inv)return'';const w=[];for(const[k,ps]of Object.entries(inv))for(const p of ps)w[p]=k;return w.join(' ')}
+async function fromOpenAlex(t){
+  const since=new Date();since.setDate(since.getDate()-cfg.days);
+  let f=`from_publication_date:${ymd(since)}`;
+  if(t.journals?.length)f+=`,primary_location.source.id:${t.journals.map(j=>j.id).join('|')}`;
+  else f+=',has_abstract:true';
+  const j=await oaFetch(oa('works',`${t.q?`search=${encodeURIComponent(t.q)}&`:''}filter=${encodeURIComponent(f)}&sort=publication_date:desc&per_page=${cfg.per}`));
+  return j.results.map(w=>{
+    const loc=w.best_oa_location||w.primary_location||{};
+    let pdf=okUrl(loc.pdf_url)||okUrl(w.primary_location?.pdf_url);
+    const arx=(w.locations||[]).find(l=>/arxiv\.org/.test(l.landing_page_url||''));
+    if(!pdf&&arx)pdf=okUrl((arx.landing_page_url||'').replace('/abs/','/pdf/'));
+    return{id:w.id,title:w.display_name||'(無題)',authors:(w.authorships||[]).map(a=>a.author?.display_name).filter(Boolean),
+      date:w.publication_date,venue:w.primary_location?.source?.display_name||'',abs:absFromInv(w.abstract_inverted_index),
+      url:okUrl(w.doi)||okUrl(w.primary_location?.landing_page_url)||okUrl(w.id),pdf,topic:t.id}});
+}
+async function fromArxiv(t){
+  const q=t.q.trim().split(/\s+/).map(w=>'all:'+w).join('+AND+');
+  const u=`https://export.arxiv.org/api/query?search_query=${q}&sortBy=submittedDate&sortOrder=descending&max_results=${cfg.per}`;
+  const r=await fetch(u);if(!r.ok)throw new Error('arXiv '+r.status);
+  const x=new DOMParser().parseFromString(await r.text(),'application/xml');
+  const lim=Date.now()-cfg.days*864e5;
+  return[...x.getElementsByTagName('entry')].map(e=>{
+    const g=n=>e.getElementsByTagName(n)[0]?.textContent?.trim()||'';
+    const id=g('id');const pub=g('published');
+    const pdf=[...e.getElementsByTagName('link')].find(l=>l.getAttribute('title')==='pdf')?.getAttribute('href')||id.replace('/abs/','/pdf/');
+    return{id,title:g('title').replace(/\s+/g,' '),authors:[...e.getElementsByTagName('author')].map(a=>a.textContent.trim()),
+      date:pub.slice(0,10),venue:'arXiv',abs:g('summary').replace(/\s+/g,' '),url:okUrl(id.replace('http://','https://')),pdf:okUrl(pdf.replace('http://','https://')),topic:t.id,_t:Date.parse(pub)}
+  }).filter(p=>p._t>=lim);
+}
+async function refresh(){
+  if(!topics.length){papers=[];render();setStatus('トピックを追加してください。');return}
+  setStatus('新着を取得中…');
+  const out=[];const errs=[];
+  await Promise.all(topics.map(async t=>{try{out.push(...await(t.src==='arxiv'?fromArxiv(t):fromOpenAlex(t)))}catch(e){errs.push(`${t.name}: ${e.message}`)}}));
+  const byId=new Map();out.forEach(p=>{if(!byId.has(p.id))byId.set(p.id,p)});
+  papers=[...byId.values()].sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+  papers.forEach(p=>p.isNew=!seen.has(p.id));
+  const n=papers.filter(p=>p.isNew).length;
+  setStatus(`${papers.length}件取得・新着${n}件（${new Date().toLocaleString('ja-JP')}）`+(errs.length?`　取得できなかったもの: ${errs.join(' / ')}`:''));
+  papers.forEach(p=>seen.add(p.id));store.set('seen',[...seen].slice(-3000));
+  render();
+  if(cfg.autoSum&&key)autoSummarize();
+}
+const setStatus=m=>$('#status').textContent=m;
+
+/* ---------- 一覧 ---------- */
+const tName=id=>topics.find(t=>t.id===id)?.name||'';
+function firstSentences(s,n=2){const m=s.match(/[^.!?。]+[.!?。]+/g);return m?m.slice(0,n).join(' '):s.slice(0,240)}
+function render(){
+  const cnt=id=>papers.filter(p=>(id==='all'||p.topic===id)&&p.isNew).length;
+  $('#chips').innerHTML=[['all','すべて'],...topics.map(t=>[t.id,t.name]),['saved','保存済み']].map(([id,nm])=>{
+    const c=id==='saved'?Object.keys(saved).length:cnt(id);
+    return`<button class="chip${active===id?' on':''}" data-chip="${esc(id)}">${esc(nm)}${c?`<b>${c}</b>`:''}</button>`}).join('');
+  const list=active==='saved'?Object.values(saved):papers.filter(p=>active==='all'||p.topic===active);
+  if(!list.length){$('#list').innerHTML=`<div class="empty">${active==='saved'?'保存した論文はまだありません。':'この期間の新着はありません。期間を延ばすか、キーワードを変えてみてください。'}</div>`;return}
+  $('#list').innerHTML=list.map((p,i)=>{
+    const ai=sums[p.id];
+    return`<article class="p${p.isNew&&active!=='saved'?' new':''}">
+      <div class="meta"><span class="tag">${esc(tName(p.topic)||'保存')}</span>${p.isNew&&active!=='saved'?'<span class="tag">NEW</span>':''}<span>${esc(p.date)}</span><span>${esc(p.venue)}</span></div>
+      <h3 data-open="${esc(p.id)}">${esc(p.title)}</h3>
+      <div class="meta">${esc(p.authors.slice(0,4).join(', '))}${p.authors.length>4?' ほか':''}</div>
+      <p class="sum${ai?' ai':''}">${esc(ai||firstSentences(p.abs||'（アブストラクトなし）'))}</p>
+      <div class="acts"><button data-open="${esc(p.id)}">読む・解説</button>${p.pdf?`<a href="${esc(p.pdf)}" target="_blank" rel="noopener">PDF</a>`:''}${p.url?`<a href="${esc(p.url)}" target="_blank" rel="noopener">論文ページ</a>`:''}<button data-save="${esc(p.id)}">${saved[p.id]?'保存済み ✓':'保存'}</button></div>
+    </article>`}).join('');
+}
+const find=id=>papers.find(p=>p.id===id)||saved[id];
+
+/* ---------- ChatGPT ---------- */
+const PROMPTS={
+  ja:p=>`次の論文のタイトルとアブストラクトを自然な日本語に翻訳してください。専門用語は初出時に英語を併記してください。\n\nTitle: ${p.title}\n\nAbstract: ${p.abs}`,
+  sum:p=>`次の論文を日本語で要約してください。形式: ①一言でいうと ②背景と課題 ③手法 ④主な結果 ⑤意義と限界。各項目2〜3文。\n\nTitle: ${p.title}\nAuthors: ${p.authors.join(', ')}\n\nAbstract: ${p.abs}`,
+  exp:p=>`次の論文を、この分野の専門家ではない大学院生にもわかるように日本語で解説してください。前提知識、なぜ重要か、手法の直感的な説明、気をつけて読むべき点を含めてください。\n\nTitle: ${p.title}\n\nAbstract: ${p.abs}`,
+  full:p=>`添付した論文PDFの全文を読み、日本語で詳しく解説してください。構成: 1.概要 2.研究の動機 3.手法（数式や図の要点も） 4.実験と結果 5.限界と今後の課題 6.読むべき関連研究。`,
+};
+const sumLine=p=>`次の論文の要点を日本語で2文以内にまとめてください。前置き不要。\n\nTitle: ${p.title}\n\nAbstract: ${p.abs}`;
+async function askGPT(text,pdf){
+  if(!key)throw new Error('ChatGPT設定でAPIキーを入れてください。');
+  const content=[{type:'input_text',text}];
+  if(pdf)content.push({type:'input_file',file_url:pdf});
+  const r=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
+    body:JSON.stringify({model:cfg.model,input:[{role:'user',content}]})});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.error?.message||('HTTP '+r.status));
+  return(j.output||[]).flatMap(o=>o.content||[]).filter(c=>c.type==='output_text').map(c=>c.text).join('\n').trim()||'(応答が空でした)';
+}
+const gptLink=text=>'https://chatgpt.com/?q='+encodeURIComponent(text.slice(0,6000));
+async function autoSummarize(){
+  const todo=papers.filter(p=>p.isNew&&!sums[p.id]&&p.abs).slice(0,15);
+  let i=0;
+  for(const p of todo){
+    setStatus(`新着を要約中… ${++i}/${todo.length}`);
+    try{sums[p.id]=await askGPT(sumLine(p));store.set('sums',sums);render()}catch(e){setStatus('自動要約を停止: '+e.message);return}
+  }
+  setStatus(`新着${todo.length}件の要約が完了しました。`);
+}
+
+/* ---------- 読書シート ---------- */
+function openPaper(id){
+  const p=find(id);if(!p)return;current=p;
+  $('#rTopic').textContent=tName(p.topic)||'保存';
+  $('#rTitle').textContent=p.title;
+  $('#rMeta').innerHTML=`<span>${esc(p.date)}</span><span>${esc(p.venue)}</span><span>${esc(p.authors.join(', '))}</span>`;
+  $('#rLinks').innerHTML=(p.pdf?`<a href="${esc(p.pdf)}" target="_blank" rel="noopener">PDFを開く</a>`:'<span class="hint">オープンアクセスのPDFが見つかりませんでした</span>')+(p.url?`<a href="${esc(p.url)}" target="_blank" rel="noopener">論文ページ</a>`:'');
+  $('#rAbs').textContent=p.abs||'（アブストラクトなし）';
+  $('#rAI').innerHTML=`<button data-ai="ja">和訳</button><button data-ai="sum">要約</button><button data-ai="exp">やさしく解説</button>${p.pdf?'<button data-ai="full">PDF全文を解説</button>':''}`;
+  const pdfNote=p.pdf?`\n\nPDF: ${p.pdf}`:'';
+  $('#rGPT').innerHTML=[['ja','和訳'],['sum','要約'],['exp','解説']].map(([k,l])=>`<a href="${esc(gptLink(PROMPTS[k](p)+pdfNote))}" target="_blank" rel="noopener">ChatGPTで${l}</a>`).join('')+(p.pdf?`<a href="${esc(gptLink(`このPDFの論文を読んで日本語で詳しく解説してください: ${p.pdf}`))}" target="_blank" rel="noopener">ChatGPTで全文解説</a>`:'');
+  $('#rOut').innerHTML='';$('#rQ').value='';
+  show('#sRead');
+}
+async function runAI(kind,label,text,pdf){
+  const box=document.createElement('div');box.className='ans';
+  box.innerHTML=`<h4>${esc(label)}</h4><span>ChatGPTに問い合わせ中…</span>`;
+  $('#rOut').prepend(box);
+  try{box.lastChild.textContent=await askGPT(text,pdf);if(kind==='sum'){sums[current.id]=box.lastChild.textContent.split('\n').slice(0,3).join(' ');store.set('sums',sums);render()}}
+  catch(e){box.lastChild.textContent='エラー: '+e.message}
+}
+
+/* ---------- シート・設定 ---------- */
+const show=s=>$(s).classList.add('show');
+document.querySelectorAll('.sheet').forEach(s=>s.addEventListener('click',e=>{if(e.target===s||e.target.hasAttribute('data-close'))s.classList.remove('show')}));
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.sheet.show').forEach(s=>s.classList.remove('show'))});
+function renderTopics(){
+  $('#topicList').innerHTML=topics.map(t=>`<div class="tp"><div class="row" style="justify-content:space-between"><b>${esc(t.name)}</b><span class="tag">${t.src==='arxiv'?'arXiv':'OpenAlex'}</span></div><div class="hint">${esc(t.q||'（キーワードなし）')}</div>${t.journals?.length?`<div class="hint">雑誌: ${esc(t.journals.map(j=>j.name).join(' / '))}</div>`:''}<div class="row"><button data-del="${esc(t.id)}">削除</button></div></div>`).join('')||'<p class="hint">トピックがありません。</p>';
+  $('#days').value=cfg.days;$('#per').value=cfg.per;
+}
+$('#openTopics').onclick=()=>{renderTopics();show('#sTopics')};
+/* 雑誌の検索と選択（OpenAlex sources） */
+let jPick=[];let jTimer=0;
+const renderJSel=()=>{$('#jSel').innerHTML=jPick.map((j,i)=>`<button class="jc" data-jrm="${i}">${esc(j.name)} ✕</button>`).join('');$('#tSrc').disabled=!!jPick.length;if(jPick.length)$('#tSrc').value='openalex'};
+$('#jQuery').oninput=()=>{clearTimeout(jTimer);const q=$('#jQuery').value.trim();if(q.length<2){$('#jSug').classList.remove('show');return}
+  jTimer=setTimeout(async()=>{try{
+    const j=await oaFetch(oa('sources',`search=${encodeURIComponent(q)}&per_page=8&select=id,display_name,host_organization_name,works_count,type`));
+    $('#jSug').innerHTML=(j.results||[]).map(s=>`<button data-jid="${esc(s.id.split('/').pop())}" data-jname="${esc(s.display_name)}">${esc(s.display_name)}<small>${esc([s.host_organization_name,s.type,(s.works_count||0).toLocaleString()+'本'].filter(Boolean).join('・'))}</small></button>`).join('')||'<button disabled>見つかりませんでした</button>';
+    $('#jSug').classList.add('show');
+  }catch(e){$('#jSug').innerHTML=`<button disabled>雑誌の検索に失敗: ${esc(e.message)}</button>`;$('#jSug').classList.add('show')}},300)};
+$('#jSug').onclick=e=>{const b=e.target.closest('[data-jid]');if(!b)return;if(!jPick.some(j=>j.id===b.dataset.jid))jPick.push({id:b.dataset.jid,name:b.dataset.jname});$('#jQuery').value='';$('#jSug').classList.remove('show');renderJSel()};
+$('#jSel').onclick=e=>{const i=e.target.closest('[data-jrm]')?.dataset.jrm;if(i==null)return;jPick.splice(+i,1);renderJSel()};
+$('#addTopic').onclick=()=>{const q=$('#tQuery').value.trim();if(!q&&!jPick.length)return;
+  topics.push({id:'t'+Date.now(),name:$('#tName').value.trim()||q||jPick.map(j=>j.name).join('・'),q,src:jPick.length?'openalex':$('#tSrc').value,journals:jPick});
+  store.set('topics',topics);$('#tName').value=$('#tQuery').value='';jPick=[];renderJSel();renderTopics();refresh()};
+$('#topicList').onclick=e=>{const id=e.target.dataset.del;if(!id)return;topics=topics.filter(t=>t.id!==id);store.set('topics',topics);if(active===id)active='all';renderTopics();refresh()};
+$('#days').onchange=$('#per').onchange=()=>{cfg.days=Math.max(1,+$('#days').value||7);cfg.per=Math.min(50,Math.max(5,+$('#per').value||20));store.set('cfg',cfg)};
+$('#openSettings').onclick=()=>{$('#oaKey').value=oaKey;$('#key').value=key;$('#model').value=cfg.model;$('#autoSum').checked=cfg.autoSum;$('#setMsg').textContent='';show('#sSettings')};
+$('#saveSet').onclick=()=>{const ch=oaKey!==$('#oaKey').value.trim();oaKey=$('#oaKey').value.trim();store.set('oaKey',oaKey);if(ch)refresh();key=$('#key').value.trim();cfg.model=$('#model').value.trim()||'gpt-5-mini';cfg.autoSum=$('#autoSum').checked;store.set('key',key);store.set('cfg',cfg);$('#setMsg').textContent='保存しました。'};
+$('#testKey').onclick=async()=>{$('#saveSet').onclick();$('#setMsg').textContent='テスト中…';try{const a=await askGPT('「接続OK」とだけ返してください。');$('#setMsg').textContent='応答: '+a}catch(e){$('#setMsg').textContent='失敗: '+e.message}};
+$('#refresh').onclick=refresh;
+$('#chips').onclick=e=>{const b=e.target.closest('[data-chip]');if(!b)return;active=b.dataset.chip;render()};
+$('#list').onclick=e=>{
+  const o=e.target.closest('[data-open]');if(o)return openPaper(o.dataset.open);
+  const s=e.target.closest('[data-save]');if(s){const id=s.dataset.save;if(saved[id])delete saved[id];else{const p=find(id);saved[id]={...p,isNew:false}}store.set('saved',saved);render()}
+};
+$('#rAI').onclick=e=>{const k=e.target.dataset.ai;if(!k||!current)return;const L={ja:'和訳',sum:'要約',exp:'解説',full:'PDF全文の解説'}[k];runAI(k,L,PROMPTS[k](current),k==='full'?current.pdf:null)};
+$('#rAsk').onclick=()=>{const q=$('#rQ').value.trim();if(!q||!current)return;runAI('q','質問: '+q,`以下の論文について質問に日本語で答えてください。\n\nTitle: ${current.title}\nAbstract: ${current.abs}\n\n質問: ${q}`,null);$('#rQ').value=''};
+
+render();refresh();
+}
+</script>
+</body>
+</html>

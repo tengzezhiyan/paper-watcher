@@ -110,6 +110,9 @@ h1 i{display:inline-grid;place-items:center;width:34px;height:34px;border-radius
     <b id="tFormTitle">トピックを追加</b>
     <input id="tName" placeholder="表示名（例: LLM推論）">
     <input id="tQuery" placeholder="検索キーワード（英語・雑誌指定時は空欄でも可）">
+    <p class="hint" style="margin:0">絞り込みのコツ: 語句は <code>"lung cancer"</code> のように "" で囲むとひとまとまりで探します。<code>OR</code> <code>AND</code> <code>NOT</code>（大文字）も使えます。例: <code>("lung cancer" OR NSCLC OR "lung adenocarcinoma") NOT mouse</code></p>
+    <label for="tScope" style="font-size:14px">キーワードを探す範囲</label>
+    <select id="tScope"><option value="ta">タイトルと要旨（おすすめ）</option><option value="title">タイトルのみ（いちばん厳しい）</option><option value="all">全文まで（いちばん広い）</option></select>
     <div style="position:relative">
       <input id="jQuery" placeholder="雑誌を追加（例: Nature, Cell, NeurIPS）" autocomplete="off">
       <div class="sug" id="jSug"></div>
@@ -185,7 +188,8 @@ async function fromOpenAlex(t){
   let f=`from_publication_date:${ymd(since)}`;
   if(t.journals?.length)f+=`,primary_location.source.id:${t.journals.map(j=>j.id).join('|')}`;
   else f+=',has_abstract:true';
-  const j=await oaFetch(oa('works',`${t.q?`search=${encodeURIComponent(t.q)}&`:''}filter=${encodeURIComponent(f)}&sort=publication_date:desc&per_page=${cfg.per}`));
+  const sp={title:'search.title',ta:'search.title_and_abstract',all:'search'}[t.scope||'ta'];
+  const j=await oaFetch(oa('works',`${t.q?`${sp}=${encodeURIComponent(t.q)}&`:''}filter=${encodeURIComponent(f)}&sort=publication_date:desc&per_page=${cfg.per}`));
   return j.results.map(w=>mapWork(w,t.id));
 }
 function mapWork(w,topic){
@@ -469,7 +473,7 @@ const show=s=>$(s).classList.add('show');
 document.querySelectorAll('.sheet').forEach(s=>s.addEventListener('click',e=>{if(e.target===s||e.target.hasAttribute('data-close'))s.classList.remove('show')}));
 document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.sheet.show').forEach(s=>s.classList.remove('show'))});
 function renderTopics(){
-  $('#topicList').innerHTML=topics.map(t=>`<div class="tp"><div class="row" style="justify-content:space-between"><b>${esc(t.name)}</b><span class="tag">${t.src==='arxiv'?'arXiv':'OpenAlex'}</span></div><div class="hint">${esc(t.q||'（キーワードなし）')}</div>${t.journals?.length?`<div class="hint">雑誌: ${esc(t.journals.map(j=>j.name).join(' / '))}</div>`:''}<div class="row"><button data-edit="${esc(t.id)}">編集</button><button data-up="${esc(t.id)}" aria-label="上へ">↑</button><button data-down="${esc(t.id)}" aria-label="下へ">↓</button><button data-del="${esc(t.id)}">削除</button></div></div>`).join('')||'<p class="hint">トピックがありません。</p>';
+  $('#topicList').innerHTML=topics.map(t=>`<div class="tp"><div class="row" style="justify-content:space-between"><b>${esc(t.name)}</b><span class="tag">${t.src==='arxiv'?'arXiv':'OpenAlex'}</span></div><div class="hint">${esc(t.q||'（キーワードなし）')}${t.q&&t.src!=='arxiv'?`　範囲: ${{title:'タイトルのみ',ta:'タイトルと要旨',all:'全文まで'}[t.scope||'ta']}`:''}</div>${t.journals?.length?`<div class="hint">雑誌: ${esc(t.journals.map(j=>j.name).join(' / '))}</div>`:''}<div class="row"><button data-edit="${esc(t.id)}">編集</button><button data-up="${esc(t.id)}" aria-label="上へ">↑</button><button data-down="${esc(t.id)}" aria-label="下へ">↓</button><button data-del="${esc(t.id)}">削除</button></div></div>`).join('')||'<p class="hint">トピックがありません。</p>';
   $('#days').value=cfg.days;$('#per').value=cfg.per;
 }
 $('#openTopics').onclick=()=>{renderTopics();show('#sTopics')};
@@ -485,9 +489,9 @@ $('#jQuery').oninput=()=>{clearTimeout(jTimer);const q=$('#jQuery').value.trim()
 $('#jSug').onclick=e=>{const b=e.target.closest('[data-jid]');if(!b)return;if(!jPick.some(j=>j.id===b.dataset.jid))jPick.push({id:b.dataset.jid,name:b.dataset.jname});$('#jQuery').value='';$('#jSug').classList.remove('show');renderJSel()};
 $('#jSel').onclick=e=>{const i=e.target.closest('[data-jrm]')?.dataset.jrm;if(i==null)return;jPick.splice(+i,1);renderJSel()};
 let editing=null;
-function resetForm(){editing=null;$('#tName').value=$('#tQuery').value='';jPick=[];renderJSel();$('#tSrc').value='openalex';$('#addTopic').textContent='追加';$('#tFormTitle').textContent='トピックを追加';$('#cancelEdit').hidden=true;$('#tForm').classList.remove('editing')}
+function resetForm(){editing=null;$('#tName').value=$('#tQuery').value='';$('#tScope').value='ta';jPick=[];renderJSel();$('#tSrc').value='openalex';$('#addTopic').textContent='追加';$('#tFormTitle').textContent='トピックを追加';$('#cancelEdit').hidden=true;$('#tForm').classList.remove('editing')}
 $('#addTopic').onclick=()=>{const q=$('#tQuery').value.trim();if(!q&&!jPick.length)return;
-  const data={name:$('#tName').value.trim()||q||jPick.map(j=>j.name).join('・'),q,src:jPick.length?'openalex':$('#tSrc').value,journals:jPick};
+  const data={name:$('#tName').value.trim()||q||jPick.map(j=>j.name).join('・'),q,src:jPick.length?'openalex':$('#tSrc').value,journals:jPick,scope:$('#tScope').value};
   const t=editing&&topics.find(x=>x.id===editing);
   if(t)Object.assign(t,data);else topics.push({id:'t'+Date.now(),...data});
   store.set('topics',topics);resetForm();renderTopics();refresh()};
@@ -495,7 +499,7 @@ $('#cancelEdit').onclick=resetForm;
 $('#topicList').onclick=e=>{
   const b=e.target.closest('button');if(!b)return;const d=b.dataset;
   if(d.edit){const t=topics.find(x=>x.id===d.edit);if(!t)return;editing=t.id;
-    $('#tName').value=t.name;$('#tQuery').value=t.q||'';jPick=[...(t.journals||[])];renderJSel();if(!jPick.length)$('#tSrc').value=t.src||'openalex';
+    $('#tName').value=t.name;$('#tQuery').value=t.q||'';$('#tScope').value=t.scope||'ta';jPick=[...(t.journals||[])];renderJSel();if(!jPick.length)$('#tSrc').value=t.src||'openalex';
     $('#addTopic').textContent='更新';$('#tFormTitle').textContent=`「${t.name}」を編集中`;$('#cancelEdit').hidden=false;$('#tForm').classList.add('editing');
     $('#tForm').scrollIntoView({behavior:'smooth',block:'center'});$('#tName').focus({preventScroll:true});return}
   const mv=d.up||d.down;if(mv){const i=topics.findIndex(x=>x.id===mv);const j=d.up?i-1:i+1;if(i<0||j<0||j>=topics.length)return;[topics[i],topics[j]]=[topics[j],topics[i]];store.set('topics',topics);renderTopics();render();return}
